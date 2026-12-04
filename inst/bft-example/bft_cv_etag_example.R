@@ -3,7 +3,8 @@
 # Uses package datasets: bft_cvtags (1999-2024), nsfish (2005-2007), and box11
 # ==============================================================================
 
-library(SatTagSim)
+# library(SatTagSim)
+devtools::load_all('.')
 
 data("bft_cvtags", package = "SatTagSim")
 data("nsfish", package = "SatTagSim")
@@ -25,6 +26,14 @@ cv_pars <- get_cv_pars(
 cat("CV records retained (DAL >= 30 & inside box11):", nrow(cv_pars$records), "\n")
 print(cv_pars$by_box)
 
+# 1b. Build a 3D parameter array using only conventional tags
+cv_only_par <- make_cv_par_array(
+  cv_pars = cv_pars,
+  inbox = box11,
+  min_D = 100
+)
+cat("\nCV-only par_array dimensions:", paste(dim(cv_only_par), collapse = " x "), "\n")
+
 # 2. Estimate electronic tag parameter array (without manual missvec substitution)
 etag_par <- modern_process_tracks(
   tracks = nsfish,
@@ -34,15 +43,25 @@ etag_par <- modern_process_tracks(
 cat("\nMissing cells in raw e-tag u/v/D before CV integration:\n")
 print(apply(etag_par[, , c("u", "v", "D")], 3, function(m) sum(is.na(m))))
 
-# 3. Integrate CV and e-tag parameters
+# 3a. Integrate by filling only missing e-tag cells (default method = "fill")
+filled_par <- integrate_cv_etags(
+  par_array = etag_par,
+  cv_pars = cv_pars,
+  min_D = 100,
+  method = "fill"
+)
+
+# 3b. Integrate by merging all parameters across e-tags and CV tags
 merged_par <- integrate_cv_etags(
   par_array = etag_par,
   cv_pars = cv_pars,
-  min_D = 100
+  min_D = 100,
+  method = "weighted",
+  etag_weight = 0.7
 )
 
 cat("\nMissing cells after CV integration:\n")
 print(apply(merged_par, 3, function(m) sum(is.na(m))))
 
-cat("\nMerged D slice (box x month):\n")
+cat("\nMerged D slice (box x month, weighted merge):\n")
 print(round(merged_par[, , "D"], 1))

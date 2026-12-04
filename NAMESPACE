@@ -22,6 +22,7 @@ export(make.seas.idx)
 export(make.sim.raster)
 export(make.sim.track.par)
 export(make.sim.track.par2)
+export(make_cv_par_array)
 export(merge.par)
 
 export(modern_process_tracks)

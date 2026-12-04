@@ -1,9 +1,96 @@
+.fill_month_par <- function(x) {
+  if (all(is.na(x))) return(x)
+  sn <- min(which(!is.na(x))) - 1
+  y <- if (sn > 0) c(x[(sn + 1):length(x)], x[1:sn]) else x
+  for (i in 2:length(y)) {
+    if (is.na(y[i])) y[i] <- y[i - 1]
+  }
+  if (sn > 0) c(y[(length(y) - sn + 1):length(y)], y[1:(length(y) - sn)]) else y
+}
+
+.guard_sd <- function(mat, default_val) {
+  pos <- mat[!is.na(mat) & mat > 0]
+  fallback <- if (length(pos) > 0) mean(pos) else default_val
+  mat[is.na(mat) | mat <= 0] <- fallback
+  mat
+}
+
+.resolve_box_ids <- function(inbox, box_col = "ID") {
+  if (inherits(inbox, "Spatial")) inbox <- sf::st_as_sf(inbox)
+  if (!inherits(inbox, "sf")) stop("`inbox` must be an `sf` or `Spatial` polygon object.")
+  if (!box_col %in% names(inbox)) {
+    fallback <- intersect(c("ID", "Id", "box"), names(inbox))
+    if (length(fallback) == 0) {
+      stop("Column `", box_col, "` not found in `inbox`.")
+    }
+    box_col <- fallback[1]
+  }
+  sort(unique(as.numeric(inbox[[box_col]])))
+}
+
+.fill_na_matrix <- function(mat, fill_months = TRUE) {
+  if (fill_months) {
+    mat <- t(apply(mat, 1, .fill_month_par))
+  }
+  for (c in seq_len(ncol(mat))) {
+    na_idx <- is.na(mat[, c])
+    if (any(na_idx)) {
+      col_mean <- mean(mat[, c], na.rm = TRUE)
+      if (!is.na(col_mean)) mat[na_idx, c] <- col_mean
+    }
+  }
+  if (any(is.na(mat))) {
+    g_mean <- mean(mat, na.rm = TRUE)
+    if (!is.na(g_mean)) mat[is.na(mat)] <- g_mean
+  }
+  mat
+}
+
+.build_cv_matrix <- function(cv_pars, box_ids, stat_col, fill_months = TRUE, fill_remaining = TRUE) {
+  months <- seq_len(12)
+  out <- matrix(
+    NA_real_,
+    nrow = length(box_ids),
+    ncol = 12,
+    dimnames = list(as.character(box_ids), as.character(months))
+  )
+
+  if ("by_box_month" %in% names(cv_pars)) {
+    bm <- cv_pars$by_box_month
+    for (i in seq_len(nrow(bm))) {
+      r <- match(bm$box[i], box_ids)
+      c <- bm$Month[i]
+      if (!is.na(r) && !is.na(c) && c >= 1 && c <= 12) {
+        out[r, c] <- bm[[stat_col]][i]
+      }
+    }
+  }
+
+  by_box <- cv_pars$by_box
+  by_month <- cv_pars$by_month
+  box_vals <- by_box[[stat_col]][match(box_ids, by_box$box)]
+  month_vals <- by_month[[stat_col]][match(months, by_month$Month)]
+
+  for (r in seq_along(box_ids)) {
+    for (c in months) {
+      if (is.na(out[r, c])) out[r, c] <- box_vals[r]
+      if (is.na(out[r, c])) out[r, c] <- month_vals[c]
+    }
+  }
+
+  if (fill_remaining) {
+    out <- .fill_na_matrix(out, fill_months = fill_months)
+  }
+  out
+}
+
 #' Estimate advection and diffusion parameters from conventional tags
 #'
 #' Computes zonal advection (`u`), meridional advection (`v`), and diffusion (`D`)
 #' from conventional (mark-recapture) tag release and recovery records, then
-#' summarizes them by spatial stratification box and release month. Column names
-#' are configurable so data from any tagging program (not only ICCAT) can be used.
+#' summarizes them by spatial stratification box, release month, and box-month.
+#' Column names are configurable so data from any tagging program (not only
+#' ICCAT) can be used.
 #'
 #' @param cvtags A `data.frame` containing conventional tag release and recovery
 #'   records.
@@ -17,10 +104,11 @@
 #' @param min_dal Numeric minimum days at liberty required to retain a record for
 #'   parameter estimation. Defaults to `30`.
 #'
-#' @return A list with three elements:
+#' @return A list with four elements:
 #' \describe{
 #'   \item{by_box}{Data frame summarized by `box` (`mu`, `usd`, `mv`, `vsd`, `mD`, `Dsd`, `n`).}
 #'   \item{by_month}{Data frame summarized by numeric `Month` (`1:12`) with the same columns.}
+#'   \item{by_box_month}{Data frame summarized by `box` and `Month` with the same columns.}
 #'   \item{records}{Filtered record-level data frame with `box`, `Month`, `DAL`, `dist_nm`, `u`, `v`, `D`.}
 #' }
 #' @export
@@ -109,7 +197,7 @@ get_cv_pars <- function(cvtags,
 
   summarize_cv <- function(data, grp) {
     data |>
-      dplyr::group_by(.data[[grp]]) |>
+      dplyr::group_by(dplyr::across(dplyr::all_of(grp))) |>
       dplyr::summarise(
         usd = stats::sd(u, na.rm = TRUE),
         mu  = mean(u, na.rm = TRUE),
@@ -125,27 +213,98 @@ get_cv_pars <- function(cvtags,
   list(
     by_box = summarize_cv(df, "box"),
     by_month = summarize_cv(df, "Month"),
+    by_box_month = summarize_cv(df, c("box", "Month")),
     records = df[, c("box", "Month", "DAL", "dist_nm", "u", "v", "D"), drop = FALSE]
+  )
+}
+
+
+#' Build a 3D parameter array using only conventional tags
+#'
+#' Constructs a `box x 12 x 6` parameter array (`u`, `v`, `D`, `u.sd`, `v.sd`,
+#' `D.sd`) compatible with [sim_tracks_par()] directly from conventional tag
+#' summaries returned by [get_cv_pars()]. Missing box-month cells are filled
+#' via `by_box_month` -> `by_box` -> `by_month` -> circular monthly carry-forward
+#' -> monthly/global mean, with diffusion clamped to `min_D` and positive SD
+#' guards enforced.
+#'
+#' @param cv_pars A list returned by [get_cv_pars()].
+#' @param inbox Optional spatial stratification polygons (`sf` or
+#'   `SpatialPolygons*`) used to define the full set of box rows. If `NULL`,
+#'   boxes present in `cv_pars$by_box$box` are used.
+#' @param box_col Character name of the box identifier column in `inbox`.
+#' @param min_D Numeric minimum diffusion floor applied to `D`. Defaults to `100`.
+#' @param max_D Numeric maximum diffusion cap applied to `D` (matching
+#'   [simm.kf()] `Dlim = c(0, 5000)`). Set to `NULL` to disable capping.
+#' @param fill_months Logical; if `TRUE`, apply circular monthly carry-forward
+#'   before monthly/global mean fallback.
+#'
+#' @return A 3D numeric array (`box x 12 x 6`) with third-dimension names
+#'   `c("u", "v", "D", "u.sd", "v.sd", "D.sd")`.
+#' @export
+make_cv_par_array <- function(cv_pars,
+                              inbox = NULL,
+                              box_col = "ID",
+                              min_D = 100,
+                              max_D = 5000,
+                              fill_months = TRUE) {
+  if (!all(c("by_box", "by_month") %in% names(cv_pars))) {
+    stop("`cv_pars` must be a list returned by `get_cv_pars()`.")
+  }
+
+  box_ids <- if (!is.null(inbox)) {
+    .resolve_box_ids(inbox, box_col = box_col)
+  } else {
+    sort(unique(as.numeric(cv_pars$by_box$box)))
+  }
+
+  u2    <- .build_cv_matrix(cv_pars, box_ids, "mu", fill_months = fill_months)
+  v2    <- .build_cv_matrix(cv_pars, box_ids, "mv", fill_months = fill_months)
+  d2    <- .build_cv_matrix(cv_pars, box_ids, "mD", fill_months = fill_months)
+  d2[!is.na(d2) & d2 <= min_D] <- min_D
+  if (!is.null(max_D)) d2[!is.na(d2) & d2 > max_D] <- max_D
+
+  u2_sd <- .guard_sd(.build_cv_matrix(cv_pars, box_ids, "usd", fill_months = fill_months), 1)
+  v2_sd <- .guard_sd(.build_cv_matrix(cv_pars, box_ids, "vsd", fill_months = fill_months), 1)
+  d2_sd <- .guard_sd(.build_cv_matrix(cv_pars, box_ids, "Dsd", fill_months = fill_months), 10)
+
+  abind::abind(
+    u2, v2, d2, u2_sd, v2_sd, d2_sd,
+    along = 3,
+    new.names = c("u", "v", "D", "u.sd", "v.sd", "D.sd")
   )
 }
 
 
 #' Integrate conventional tag and electronic tag parameter arrays
 #'
-#' Gap-fills an electronic tag 3D parameter array (`box x month x parameter`)
-#' using conventional tag summaries from [get_cv_pars()]. Missing cells are
-#' filled in order: e-tag value -> conventional tag box mean -> conventional tag
-#' month mean -> circular monthly carry-forward -> monthly/global mean.
+#' Combines an electronic tag 3D parameter array (`box x month x parameter`)
+#' with conventional tag summaries from [get_cv_pars()]. Supports either
+#' gap-filling only missing e-tag cells (`method = "fill"`) or merging all
+#' parameters across both sources (`method = "mean"` or `"weighted"`).
 #'
 #' @param par_array A 3D numeric array (`box x 12 x 6`) with third-dimension
 #'   names `c("u", "v", "D", "u.sd", "v.sd", "D.sd")`, e.g. from
 #'   [modern_process_tracks()] or [make.par.array()].
 #' @param cv_pars A list returned by [get_cv_pars()].
 #' @param min_D Numeric minimum diffusion floor applied to `D`. Defaults to `100`.
+#' @param max_D Numeric maximum diffusion cap applied to `D` (matching
+#'   [simm.kf()] `Dlim = c(0, 5000)`). Set to `NULL` to disable capping.
 #' @param fill_months Logical; if `TRUE`, apply circular monthly fill across any
 #'   remaining `NA`s before falling back to monthly/global means.
-#' @param include_sd Logical; if `TRUE`, also gap-fill `u.sd`, `v.sd`, `D.sd` from
-#'   conventional tag SDs and enforce positive variance floors.
+#' @param include_sd Logical; if `TRUE`, also gap-fill/merge `u.sd`, `v.sd`,
+#'   `D.sd` from conventional tag SDs and enforce positive variance floors.
+#' @param method Character integration mode:
+#'   - `"fill"` (default): keep existing e-tag values and fill only `NA` cells
+#'     from CV parameters.
+#'   - `"mean"`: average e-tag and CV parameters equally (`0.5` each) wherever
+#'     both are available.
+#'   - `"weighted"`: merge e-tag and CV parameters using `etag_n` and CV sample
+#'     counts when `etag_n` is supplied, or fixed `etag_weight` otherwise.
+#' @param etag_weight Numeric weight in `[0, 1]` assigned to e-tag parameters
+#'   when `method = "weighted"` and `etag_n` is `NULL`. Defaults to `0.5`.
+#' @param etag_n Optional numeric matrix (`box x 12`) of electronic tag sample
+#'   counts used for sample-size weighting when `method = "weighted"`.
 #'
 #' @return A 3D numeric array with the same dimensions and `dimnames` as
 #'   `par_array`.
@@ -153,88 +312,90 @@ get_cv_pars <- function(cvtags,
 integrate_cv_etags <- function(par_array,
                                cv_pars,
                                min_D = 100,
+                               max_D = 5000,
                                fill_months = TRUE,
-                               include_sd = TRUE) {
+                               include_sd = TRUE,
+                               method = c("fill", "mean", "weighted"),
+                               etag_weight = 0.5,
+                               etag_n = NULL) {
+  method <- match.arg(method)
   if (length(dim(par_array)) != 3 || dim(par_array)[2] != 12) {
     stop("`par_array` must be a 3D array with 12 month columns.")
   }
   if (!all(c("by_box", "by_month") %in% names(cv_pars))) {
     stop("`cv_pars` must be a list returned by `get_cv_pars()`.")
   }
-
-  fill_month_par <- function(x) {
-    if (all(is.na(x))) return(x)
-    sn <- min(which(!is.na(x))) - 1
-    y <- if (sn > 0) c(x[(sn + 1):length(x)], x[1:sn]) else x
-    for (i in 2:length(y)) {
-      if (is.na(y[i])) y[i] <- y[i - 1]
-    }
-    if (sn > 0) c(y[(length(y) - sn + 1):length(y)], y[1:(length(y) - sn)]) else y
+  if (!is.numeric(etag_weight) || length(etag_weight) != 1 || etag_weight < 0 || etag_weight > 1) {
+    stop("`etag_weight` must be a single numeric value between 0 and 1.")
+  }
+  if (!is.null(etag_n) && !identical(dim(etag_n), dim(par_array)[1:2])) {
+    stop("`etag_n` must be a matrix matching the first two dimensions of `par_array`.")
   }
 
   box_ids <- suppressWarnings(as.numeric(dimnames(par_array)[[1]]))
   if (any(is.na(box_ids))) box_ids <- seq_len(dim(par_array)[1])
-  months <- seq_len(12)
 
-  by_box <- cv_pars$by_box
-  by_month <- cv_pars$by_month
-
-  merge_layer <- function(mat, box_col, month_col) {
-    out <- mat
-    box_vals <- by_box[[box_col]][match(box_ids, by_box$box)]
-    month_vals <- by_month[[month_col]][match(months, by_month$Month)]
-
-    for (r in seq_along(box_ids)) {
-      for (c in months) {
-        if (is.na(out[r, c])) out[r, c] <- box_vals[r]
-        if (is.na(out[r, c])) out[r, c] <- month_vals[c]
-      }
-    }
-
-    if (fill_months) {
-      out <- t(apply(out, 1, fill_month_par))
-    }
-
-    for (c in months) {
-      na_idx <- is.na(out[, c])
-      if (any(na_idx)) {
-        col_mean <- mean(out[, c], na.rm = TRUE)
-        if (!is.na(col_mean)) out[na_idx, c] <- col_mean
-      }
-    }
-
-    if (any(is.na(out))) {
-      g_mean <- mean(out, na.rm = TRUE)
-      if (!is.na(g_mean)) out[is.na(out)] <- g_mean
-    }
-    out
+  cv_n_mat <- if (method == "weighted" && !is.null(etag_n)) {
+    .build_cv_matrix(cv_pars, box_ids, "n", fill_months = FALSE, fill_remaining = FALSE)
+  } else {
+    NULL
   }
 
-  u2 <- merge_layer(par_array[, , "u"], "mu", "mu")
-  v2 <- merge_layer(par_array[, , "v"], "mv", "mv")
-  d2 <- merge_layer(par_array[, , "D"], "mD", "mD")
+  combine_layer <- function(etag_mat, stat_col, is_sd = FALSE) {
+    cv_mat <- .build_cv_matrix(
+      cv_pars, box_ids, stat_col,
+      fill_months = fill_months,
+      fill_remaining = TRUE
+    )
+
+    if (method == "fill") {
+      out <- ifelse(is.na(etag_mat), cv_mat, etag_mat)
+      return(.fill_na_matrix(out, fill_months = fill_months))
+    }
+
+    both <- !is.na(etag_mat) & !is.na(cv_mat)
+    out <- ifelse(is.na(etag_mat), cv_mat, etag_mat)
+
+    if (any(both)) {
+      if (method == "mean" || is.null(etag_n)) {
+        w_e <- matrix(if (method == "mean") 0.5 else etag_weight, nrow = nrow(etag_mat), ncol = ncol(etag_mat))
+      } else {
+        ne <- ifelse(is.na(etag_n) | etag_n < 0, 0, etag_n)
+        nc <- ifelse(is.na(cv_n_mat) | cv_n_mat < 0, 0, cv_n_mat)
+        tot <- ne + nc
+        w_e <- ifelse(tot > 0, ne / tot, etag_weight)
+      }
+      w_c <- 1 - w_e
+
+      if (is_sd) {
+        out[both] <- sqrt(w_e[both] * (etag_mat[both]^2) + w_c[both] * (cv_mat[both]^2))
+      } else {
+        out[both] <- w_e[both] * etag_mat[both] + w_c[both] * cv_mat[both]
+      }
+    }
+
+    .fill_na_matrix(out, fill_months = fill_months)
+  }
+
+  u2 <- combine_layer(par_array[, , "u"], "mu", is_sd = FALSE)
+  v2 <- combine_layer(par_array[, , "v"], "mv", is_sd = FALSE)
+  d2 <- combine_layer(par_array[, , "D"], "mD", is_sd = FALSE)
   d2[!is.na(d2) & d2 <= min_D] <- min_D
+  if (!is.null(max_D)) d2[!is.na(d2) & d2 > max_D] <- max_D
 
   if (include_sd) {
-    u2_sd <- merge_layer(par_array[, , "u.sd"], "usd", "usd")
-    v2_sd <- merge_layer(par_array[, , "v.sd"], "vsd", "vsd")
-    d2_sd <- merge_layer(par_array[, , "D.sd"], "Dsd", "Dsd")
+    u2_sd <- combine_layer(par_array[, , "u.sd"], "usd", is_sd = TRUE)
+    v2_sd <- combine_layer(par_array[, , "v.sd"], "vsd", is_sd = TRUE)
+    d2_sd <- combine_layer(par_array[, , "D.sd"], "Dsd", is_sd = TRUE)
   } else {
     u2_sd <- par_array[, , "u.sd"]
     v2_sd <- par_array[, , "v.sd"]
     d2_sd <- par_array[, , "D.sd"]
   }
 
-  guard_sd <- function(mat, default_val) {
-    pos <- mat[!is.na(mat) & mat > 0]
-    fallback <- if (length(pos) > 0) mean(pos) else default_val
-    mat[is.na(mat) | mat <= 0] <- fallback
-    mat
-  }
-
-  u2_sd <- guard_sd(u2_sd, 1)
-  v2_sd <- guard_sd(v2_sd, 1)
-  d2_sd <- guard_sd(d2_sd, 10)
+  u2_sd <- .guard_sd(u2_sd, 1)
+  v2_sd <- .guard_sd(v2_sd, 1)
+  d2_sd <- .guard_sd(d2_sd, 10)
 
   out <- abind::abind(
     u2, v2, d2, u2_sd, v2_sd, d2_sd,

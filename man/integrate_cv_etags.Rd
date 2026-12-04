@@ -8,8 +8,12 @@ integrate_cv_etags(
   par_array,
   cv_pars,
   min_D = 100,
+  max_D = 5000,
   fill_months = TRUE,
-  include_sd = TRUE
+  include_sd = TRUE,
+  method = c("fill", "mean", "weighted"),
+  etag_weight = 0.5,
+  etag_n = NULL
 )
 }
 \arguments{
@@ -21,19 +25,36 @@ names `c("u", "v", "D", "u.sd", "v.sd", "D.sd")`, e.g. from
 
 \item{min_D}{Numeric minimum diffusion floor applied to `D`. Defaults to `100`.}
 
+\item{max_D}{Numeric maximum diffusion cap applied to `D` (matching
+[simm.kf()] `Dlim = c(0, 5000)`). Set to `NULL` to disable capping.}
+
 \item{fill_months}{Logical; if `TRUE`, apply circular monthly fill across any
 remaining `NA`s before falling back to monthly/global means.}
 
-\item{include_sd}{Logical; if `TRUE`, also gap-fill `u.sd`, `v.sd`, `D.sd` from
-conventional tag SDs and enforce positive variance floors.}
+\item{include_sd}{Logical; if `TRUE`, also gap-fill/merge `u.sd`, `v.sd`,
+`D.sd` from conventional tag SDs and enforce positive variance floors.}
+
+\item{method}{Character integration mode:
+- `"fill"` (default): keep existing e-tag values and fill only `NA` cells
+  from CV parameters.
+- `"mean"`: average e-tag and CV parameters equally (`0.5` each) wherever
+  both are available.
+- `"weighted"`: merge e-tag and CV parameters using `etag_n` and CV sample
+  counts when `etag_n` is supplied, or fixed `etag_weight` otherwise.}
+
+\item{etag_weight}{Numeric weight in `[0, 1]` assigned to e-tag parameters
+when `method = "weighted"` and `etag_n` is `NULL`. Defaults to `0.5`.}
+
+\item{etag_n}{Optional numeric matrix (`box x 12`) of electronic tag sample
+counts used for sample-size weighting when `method = "weighted"`.}
 }
 \value{
 A 3D numeric array with the same dimensions and `dimnames` as
   `par_array`.
 }
 \description{
-Gap-fills an electronic tag 3D parameter array (`box x month x parameter`)
-using conventional tag summaries from [get_cv_pars()]. Missing cells are
-filled in order: e-tag value -> conventional tag box mean -> conventional tag
-month mean -> circular monthly carry-forward -> monthly/global mean.
+Combines an electronic tag 3D parameter array (`box x month x parameter`)
+with conventional tag summaries from [get_cv_pars()]. Supports either
+gap-filling only missing e-tag cells (`method = "fill"`) or merging all
+parameters across both sources (`method = "mean"` or `"weighted"`).
 }

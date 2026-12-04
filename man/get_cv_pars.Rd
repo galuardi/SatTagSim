@@ -36,16 +36,18 @@ to `"ID"`, falling back to `"Id"` or `"box"` if `"ID"` is absent.}
 parameter estimation. Defaults to `30`.}
 }
 \value{
-A list with three elements:
+A list with four elements:
 \describe{
   \item{by_box}{Data frame summarized by `box` (`mu`, `usd`, `mv`, `vsd`, `mD`, `Dsd`, `n`).}
   \item{by_month}{Data frame summarized by numeric `Month` (`1:12`) with the same columns.}
+  \item{by_box_month}{Data frame summarized by `box` and `Month` with the same columns.}
   \item{records}{Filtered record-level data frame with `box`, `Month`, `DAL`, `dist_nm`, `u`, `v`, `D`.}
 }
 }
 \description{
 Computes zonal advection (`u`), meridional advection (`v`), and diffusion (`D`)
 from conventional (mark-recapture) tag release and recovery records, then
-summarizes them by spatial stratification box and release month. Column names
-are configurable so data from any tagging program (not only ICCAT) can be used.
+summarizes them by spatial stratification box, release month, and box-month.
+Column names are configurable so data from any tagging program (not only
+ICCAT) can be used.
 }

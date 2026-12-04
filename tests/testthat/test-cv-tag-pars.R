@@ -34,12 +34,19 @@ test_that("get_cv_pars computes u, v, D from generic conventional tag columns", 
   )
 
   expect_type(res, "list")
-  expect_true(all(c("by_box", "by_month", "records") %in% names(res)))
+  expect_true(all(c("by_box", "by_month", "by_box_month", "records") %in% names(res)))
   # 4th row has DAL = 9 < 30 and should be filtered out
   expect_equal(nrow(res$records), 3)
   expect_equal(sort(res$by_box$box), c(1, 2))
   expect_equal(sort(res$by_month$Month), c(1, 6))
   expect_true(all(is.finite(res$records$D) & res$records$D > 0))
+
+  cv_arr <- make_cv_par_array(res, inbox = boxes, min_D = 100)
+  expect_equal(dim(cv_arr), c(2, 12, 6))
+  expect_equal(dimnames(cv_arr)[[3]], c("u", "v", "D", "u.sd", "v.sd", "D.sd"))
+  expect_false(any(is.na(cv_arr)))
+  expect_true(all(cv_arr[, , c("u.sd", "v.sd", "D.sd")] > 0))
+  expect_true(all(cv_arr[, , "D"] >= 100))
 })
 
 test_that("integrate_cv_etags gap-fills e-tag par_array with cv_pars hierarchy", {
@@ -87,11 +94,24 @@ test_that("integrate_cv_etags gap-fills e-tag par_array with cv_pars hierarchy",
   # Preserves existing e-tag values
   expect_equal(unname(merged[1, 5, "u"]), 12)
   expect_equal(unname(merged[1, 5, "D"]), 250)
-  # Box 1 missing months use cv box 1 mean
+  # Box 1 missing months use cv box 1 mean directly (daily nm/day units)
   expect_equal(unname(merged[1, 2, "u"]), cv_pars$by_box$mu[1])
-  # Box 2 month 1 uses cv month 1 mean
+  # Box 2 month 1 uses cv month 1 mean directly
   expect_equal(unname(merged[2, 1, "u"]), cv_pars$by_month$mu[1])
-  # Positive SD floors enforced
+  # Positive SD floors and D bounds enforced
   expect_true(all(merged[, , c("u.sd", "v.sd", "D.sd")] > 0))
-  expect_true(all(merged[, , "D"] >= 100))
+  expect_true(all(merged[, , "D"] >= 100 & merged[, , "D"] <= 5000))
+
+  # Mean and weighted merging combine existing e-tag and CV values
+  merged_mean <- integrate_cv_etags(par_array, cv_pars, min_D = 100, method = "mean")
+  expect_equal(
+    unname(merged_mean[1, 5, "u"]),
+    0.5 * 12 + 0.5 * cv_pars$by_box$mu[1]
+  )
+
+  merged_wt <- integrate_cv_etags(par_array, cv_pars, min_D = 100, method = "weighted", etag_weight = 0.8)
+  expect_equal(
+    unname(merged_wt[1, 5, "u"]),
+    0.8 * 12 + 0.2 * cv_pars$by_box$mu[1]
+  )
 })
