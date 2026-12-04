@@ -1,0 +1,1138 @@
+---
+title: "Untitled"
+output: html_document
+---
+
+## Run a simulation of YELLOWFIN TUNA data using time/area paramters
+
+```{r setup}
+
+library(SatTagSim)
+
+# devtools::load_all()  # this may be necessary
+
+library(dplyr)
+library(Rcpp)
+library(dbplyr)
+library(DBI)
+library(rgdal)
+library(readxl)
+library(ggplot2)
+library(tidyr)
+library(lubridate)
+library(rworldmap)
+library(rworldxtra)
+library(mapdata)
+
+# Load Data
+# setwd('C:/Users/ben/Google Drive/AOTTP/SIM')
+if (Sys.getenv("R_USER") == "C:/Users/benjamin.galuardi/Documents"){
+  basedir = 'C:/Users/benjamin.galuardi/Documents/AOTTP'
+} else {
+  basedir = 'C:/Users/ben/Google Drive/AOTTP/SIM'
+}
+setwd(paste0(basedir))
+# load('yft_hmm_tracks.Rdata')
+wc_yft= read.csv('../WC-YFT/track/WC-YFT-tracks.csv')
+
+```
+
+```{r load shapefiles}
+# LOAD AOTTP shapefiles
+
+#7. Read in a geographic layer and plot it.
+
+# layers = ogrListLayers(paste0(basedir, "/aottp_cisef_20191118/aottp_cisef.gpkg")) 
+# layers = ogrListLayers("../aottp_cisef_20191118/aottp_cisef.gpkg")
+
+#9. For example layer 1 is a line object linking release and recovery:
+
+# sayft = readOGR("../aottp_cisef_20191118/aottp_cisef.gpkg", layers[8]) # convert layer using OGR
+
+sayft = readOGR('../SIM/yft_iccat_simplified2.shp')
+
+sayft$box = c(2,1,8,9,7,10,5,3,6,4)
+
+mycrs = sayft@proj4string
+
+sayft_sf = st_as_sf(sayft, crs = mycrs)
+
+sayft_sf %>% ggplot()+geom_sf(mapping = aes())+geom_sf_label(aes(label = box))
+
+```
+
+```{r read in conventional tag releases data}
+
+cvtags = readxl::read_xlsx('../aottp_cisef_20191118/aottp_cisef.xlsx', sheet = 'RELEASES_RECOVERIES')
+
+   zi <- function(lon, lat) {
+        a1 <- -(lon) * 60 * cos(lat * pi/180)
+        a2 <- lat * 60
+        return(cbind(a1, a2))
+   }
+   
+
+yftcv = cvtags %>% 
+  filter(respeciescode == 'YFT') %>% 
+  dplyr::select(redate, relonx, relaty, rcdate, rclonx, rclaty) %>% 
+  mutate(DAL = as.numeric(rcdate - redate)/86400) %>% 
+  mutate(u = (zi(rclonx, rclaty)[,1] - zi(relonx, relaty)[,1])/DAL
+         , v = (zi(rclonx, rclaty)[,2] - zi(relonx, relaty)[,2])/DAL) %>% 
+  filter(!is.na(rclaty) & !is.na(u) & !is.infinite(v) & DAL > 0)
+  
+
+points(yftcv$relonx, yftcv$relaty, pch = 19, col = 2, cex = .5)
+
+points(yftcv$rclonx, yftcv$rclaty, pch = 19, col = 3, cex = .5)
+
+segments(x0 = yftcv$relonx, y0 = yftcv$relaty, x1 = yftcv$rclonx, y1 = yftcv$rclaty, col = 4)
+
+yftcv = yftcv %>% 
+  mutate(time_diff = rcdate-redate, dist = oce::geodDist(longitude1 = relonx, latitude1 = relaty, longitude2 = rclonx, latitude2 = rclaty)/1.85)
+
+coordinates(yftcv) = ~relonx+relaty
+yftcv@proj4string = sayft@proj4string
+
+yftcv$box = over(yftcv, sayft)$box
+
+# use mean sq distance/ dt as diffusion
+
+yftcv_pars = yftcv %>% 
+  # st_as_sf() %>% 
+  as.data.frame() %>% 
+    filter(time_diff >= 30) %>% 
+  mutate(Month = month.abb[lubridate::month(redate)]) %>% 
+  filter(!is.na(box)) %>% 
+  # group_by(box, Month) %>% 
+  dplyr::mutate( 
+    
+    # usd = sd(u, na.rm = T)
+    #                 ,u = mean(u, na.rm = T)
+    #         , vsd = sd(v, na.rm = T)
+    #         , v = mean(v, na.rm = T)
+             D = dist^2/as.numeric(time_diff)
+            # , Dsd = sd(dist^2/as.numeric(time_diff))
+            ) #%>% 
+  # as.data.frame() %>% 
+  # dplyr::select(-geometry) 
+
+yftcv_pars_box = yftcv_pars %>% 
+  dplyr::group_by(box) %>%
+  dplyr::summarise( usd = sd(u, na.rm = T)
+                    ,mu = mean(u, na.rm = T)
+            , vsd = sd(v, na.rm = T)
+            , mv = mean(v, na.rm = T)
+            , mD = mean(D)
+            , Dsd = sd(D)
+            ) 
+
+yftcv_pars_month = yftcv_pars %>% 
+  dplyr::group_by(Month) %>%
+  dplyr::summarise( usd = sd(u, na.rm = T)
+                    ,mu = mean(u, na.rm = T)
+            , vsd = sd(v, na.rm = T)
+            , mv = mean(v, na.rm = T)
+            , mD = mean(D)
+            , Dsd = sd(D)
+            ) 
+
+# %>% 
+  # pivot_wider(c('Month','box','mu'), names_from = 'Month', values_from = 'mu')
+
+
+# %>% 
+ # yftcv_pars %>% summary()
+ # 
+ #  yftcv_pars %>% 
+ #    pivot_wider(c('Month','box','D'), names_from = 'Month', values_from = 'D')
+ #  
+ #    yftcv_pars %>% 
+ #    pivot_wider(c('Month','box','u'), names_from = 'Month', values_from = 'u')
+ #    
+ #      yftcv_pars %>% 
+ #    pivot_wider(c('Month','box','v'), names_from = 'Month', values_from = 'v')
+# 
+#  yftcv %>% 
+#   # st_as_sf() %>% 
+#   as.data.frame() %>% 
+#     filter(time_diff >= 30) %>% 
+#    # dplyr::select(time_diff) %>% 
+#    quantile(time_diff)
+
+  
+# cov(cbind(yftcv$u, yftcv$v))
+
+# covariance of u,v,and 2*distance/time
+# cov(cbind(yftcv$u, yftcv$v, 2*yftcv$dist/as.numeric(yftcv$time_diff)))
+
+```
+
+
+```{r get D for WC tags using simple conventional tag method, eval = F}
+
+   zi <- function(lon, lat) {
+        a1 <- -(lon) * 60 * cos(lat * pi/180)
+        a2 <- lat * 60
+        return(cbind(a1, a2))
+   }
+
+sqkm2sqnm = function(x){0.2915533496*x}
+  
+# daily D based on squared distance/day
+
+ wc_yft <-  wc_yft %>%   
+   mutate(date = ymd_hms(date)
+            , year = year(date)
+  , month = month(date)
+  , day = day(date)
+  ) 
+
+getD <- function(track){ 
+  n = nrow(track)
+  attach(track)
+  ll_ratio = mean(abs(diff(zi(lon, lat)[,1])), na.rm =T)/mean(abs(diff(zi(lon, lat)[,2])), na.rm = T)
+   D = oce::geodDist(longitude1 = lon[1:(n-1)], latitude1 = lat[1:(n-1)], longitude2 = lon[2:n], latitude2 = lat[2:n])^ll_ratio %>% sqkm2sqnm()
+   D = c(1,D)
+   
+   detach(track)
+    # c(0, track$D) 
+   D
+    }
+
+# test one    
+wc_yft %>% 
+  filter(ptt == 163255) %>% 
+  getD()
+
+
+# do them all   
+ wc_yft  %>% 
+    group_by(ptt) %>% 
+    mutate(D = getD(.)) %>% 
+    # mutate(meanD = mean(D), Dsd = sd(D)) %>% 
+   # group_by(month) %>% 
+   dplyr::summarise(meanD = mean(D),  Dsd = sd(D))
+    
+    
+```
+
+
+```{r get D for WC YFT using Tims function and a different quantile}
+# import YFT WC
+source('wcgpeD.R')
+
+wcnames = list.files('../WC-YFT')[1:18]
+
+wcD = vector(length = length(wcnames))
+
+for(i in 1:length(wcnames)){
+  ifile  = list.files(paste0('../WC-YFT/', wcnames[i]), pattern = '.nc', full.names = T)
+  if(length(ifile) > 0){
+   wcD[i] = wcgpe.D(ifile, qtile = .95, pick = 1) # pick the 95% NOT the 5% quantile... this seems to work well. 
+  } else{
+    wcD[i] = NA
+    }
+}
+
+wcDdf = data.frame(wcnames, wcD = round(wcD))
+
+# wctracks = readr::read_csv('../WC-BET/track/WC-BET-tracks.csv')
+
+
+
+ wctracks = wcDdf %>% 
+  mutate(ptt = as.numeric(wcnames)) %>% 
+  right_join(wc_yft, ., by = 'ptt') %>% 
+  mutate(TagPTTID = ptt, Day = day(date), Month = month(date), Year = year(date), Longitude = lon, Latitude = lat, D = wcD, Dsd = 0, source = 'AOTTP') %>% 
+  dplyr::select('Day', 'Month',  'Year', 'TagPTTID', 'Longitude', 'Latitude',     'D',   'Dsd', 'source')
+
+```
+
+```{r load HMM files already with D}
+
+# hmm tracks with diffusion made using get_hmmoce_D.R
+
+yft_hmm = readRDS('../SIM/yft_hmm_tr_D.RDS')
+
+# save.image('sim_yft.Rdata')
+
+```
+
+```{r combine WC and HMM tracks}
+
+wctracks$geolocation = 'GPE3'
+yft_hmm = plyr::ldply(yft_hmm)
+yft_hmm$geolocation = 'HMMOCE'
+
+yft_tracks = wctracks %>% 
+  dplyr::select(-source) %>% 
+  rbind(., yft_hmm) %>% 
+  as_tibble()
+
+yft_tracks$D[is.na(yft_tracks$D)] = mean(yft_tracks$D, na.rm = T)
+
+save.image('sim_yft.Rdata')
+
+```
+
+```{r plot the tracks}
+# plot it 
+
+yft_tracks %>%
+  dplyr::filter(!is.na(Longitude)) %>% 
+  st_as_sf(coords =c('Longitude', 'Latitude'), crs = mycrs) %>%
+  ggplot()+
+  geom_sf(aes(col = TagPTTID))+
+  geom_sf(sayft_sf, mapping = aes(), col = 'grey50', fill = 'transparent')+
+  theme_bw()
+
+```
+
+```{r get tag temp info and set limits}
+#========================================================================#
+# GET TEMPERATURE LIMITS FROM TAG DATA
+#========================================================================#
+
+# YFT hawaii reference
+# https://www.frontiersin.org/articles/10.3389/fmars.2020.00138/full?utm_source=F-AAE&utm_medium=EMLF&utm_campaign=MRK_1286267_45_Marine_20200331_arts_A#h4
+
+seasons = c("Winter", "Spring", "Summer", "Fall")
+# seasidx = make.seas.idx(dat)
+
+# par(mfrow=c(3,4))
+# for(i in 1:12){
+#   plot(ecdf(spdf$SST[spdf$Month==i]), main = month.name[i])
+#   # hist(spdf$SST[seasidx[[i]]], breaks=30, main=seasons[i], xlim = c(0, 40))
+#   mtemp = mean(spdf$SST[spdf$Month==i], na.rm=T)
+#   sdtemp = sd(spdf$SST[spdf$Month==i], na.rm=T)
+#   abline(v=mtemp, lwd=2, col=2)
+#   abline(v=quantile(spdf$SST[spdf$Month==i], c(0.025, .975),na.rm=T), lwd=2, col=4)
+#   print(quantile(spdf$SST[spdf$Month==i], c(0.025, .975),na.rm=T))
+# }
+
+# SET HABITAT UPPER AND LOWER SST LIMITS 
+# may need to think about tighter limits because basing this on surface temperature
+ulim = 30
+llim = 14
+```
+
+```{r generate the sst masks}
+#========================================================================#
+# Make SST object from WOA13
+#========================================================================#
+library(oce)
+
+data(levitus, package="ocedata")
+data(coastlineWorld)
+
+xidx = levitus$lon >= -100 & levitus$lon <= 45
+yidx = levitus$lat >= -70 & levitus$lat <= 60
+
+sstmask = list(lon = levitus$longitude[xidx], lat = levitus$latitude[yidx], sst = levitus$SST[xidx, yidx])
+
+sstmask$sst = array(data = rep(sstmask$sst, 12), dim = c(145, 130, 12))
+
+# image.plot(sstmask$lon, sstmask$lat, sstmask$sst)
+
+# MAKE THE MASK ACCORDING TO SST HABITAT
+
+for(i in 1:12){
+  gidx = sstmask$sst[,,i]<llim|sstmask$sst[,,i]>ulim
+  gidx[is.na(gidx)] = FALSE
+  sstmask$sst[,,i][gidx] = NA
+  sstmask$sst[,,i][!is.na(sstmask$sst[,,i])] = 1
+  rm(gidx)
+}
+
+# AS A RASTER OBJECT FOR CLIPPING
+rmask = list()
+for(i in 1:12){
+  r = raster(vals = matrix(sstmask$sst[,,i]), ncols=145, nrows=130)
+  extent(r) = c(-100, 45, -70, 60)
+  r = flip(r,2)
+  rmask[[i]] = r
+  rm(r)
+}
+
+rmask = raster::stack(rmask)
+names(rmask) = month.name
+
+#--------------------------------------------------------------------3
+# mask by the shapefile to get rid of the pacific
+#--------------------------------------------------------------------3
+rmask = mask(rmask, sayft)
+
+nidx = is.na(values(rmask))
+
+values(rmask)[nidx] = 0
+
+#--------------------------------------------------------------------
+# get rid of gibraltar and florida for ease of movement
+# not really needed for BET...
+#--------------------------------------------------------------------
+# July-Sept, no Gomex
+# December-June, no GSL
+# Gibraltar is good all the time..
+# gsl = extent(-64.2, -55.75, 44.8, 48.21)
+# gibral = extent(-12.5, 2, 32, 42)
+# fstrait = extent(-83,-75, 22.5, 29)
+
+# gslidx = cellsFromExtent(rmask[[1]], gsl)
+# gbidx = cellsFromExtent(rmask[[1]], gibral)
+# flsidx = cellsFromExtent(rmask[[1]], fstrait)
+
+#GB
+# rmask[gbidx] = 1
+
+#GSL
+# for(i in 7:11){
+#   rmask[[i]][gslidx] = 1
+# }
+# FLorida
+# for(i in c(1:12)){
+#   rmask[[i]][fstrait] = 1
+#   rmask[[i]][gbidx] = 1
+# }
+
+# rmask = mask(rmask, sayft) %>% stack() # clip according to box 7 boundaries (no PAC)
+
+#-----------------------------------------------------------------------#
+# make a sum of all months for overall suitable habitat
+#--------------------------------------------------------------------
+masksum = calc(rmask, sum, na.rm=T)
+masksum[masksum==0] = NA
+
+sstmat = list(lon = sort(unique(coordinates(rmask[[1]])[,1])), lat = sort(unique(coordinates(rmask[[1]])[, 2])))
+sstdata = array(NA, dim = dim(rmask)[c(2, 1, 3)])
+for (i in 1:(dim(rmask)[3])) sstdata[, , i] = rot90(as.array(rmask)[,, i], 3)
+sstmat$data = sstdata
+sstmat$data[is.na(sstmat$data)] = 0
+
+# make bath object equal to masksum.. 
+
+bath = list(lon = sort(unique(coordinates(masksum[[1]])[,1])), lat = sort(unique(coordinates(masksum[[1]])[, 2])))
+# bath$data = array(NA, dim = dim(masksum)[c(2, 1, 3)])
+bath$data = rot90(as.array(masksum)[,, 1], 3)
+bath$data[bath$data >0 ] = -1
+bath$data[is.na(bath$data) ] = 1
+```
+
+
+```{r make masks}
+
+
+# make raster from box structure for inline query during simulation
+
+
+myext= extent(rmask)
+rasbox = raster(sayft, ext = myext, res = 1)
+# extent(rasbox) = extent(sayft)
+
+rasbox = rasterize(sayft, rasbox, 'box')
+
+# make a matrix for speed
+boxmat = list()
+boxmat$lon = unique(coordinates(rasbox)[,1])
+boxmat$lat = sort(unique(coordinates(rasbox)[,2]))
+boxmat$box = t(as.matrix(flip(rasbox, 2)))
+
+naidx = is.na(boxmat$box)
+boxmat$box[naidx] = 0
+
+
+plot(sayft, add=F, border = 'salmon')
+
+image(seq(-98, 42, length = dim(rasbox)[2]), seq(-60, 70, length = dim(rasbox)[1]), rot90(as.array(rasbox)[,,1], 3), col = tim.colors(12), add=T)
+
+grid(nx = 29, ny = 26)
+# plot(map , add=T)
+lines(coastlineWorld[["longitude"]], coastlineWorld[["latitude"]])
+plot(sayft, add=T, border = 'salmon')
+degAxis(1)
+degAxis(2)
+
+
+box_labels = cbind(coordinates(sayft), sayft@data$box)
+
+text(box_labels[,1], box_labels[,2], text = box_labels[,3])
+
+## make a 3D array of parameters
+## Month and 11 box area
+```
+
+
+```{r make track overlay}
+
+yft_tracks = yft_tracks %>% 
+  filter(!is.na(Year))
+
+yft_tracks$Dsd[yft_tracks$Dsd==0] = NA
+
+
+coordinates(yft_tracks) = ~Longitude+Latitude
+# add sequential names to shapefile
+sayft@data$box = 1:nrow(sayft@data)
+
+
+yft_tracks@proj4string = sayft@proj4string
+yft_tracks$box = over(yft_tracks, sayft)$box
+
+writeOGR(yft_tracks, dsn = 'yft_tracks.shp', layer = 'yft_tracks', driver = 'ESRI Shapefile', overwrite = T)
+
+## need to do something about the Indian ocean!
+
+```
+
+```{r get ua nd v to make 3D parameter array}
+yft_tracks = yft_tracks %>%
+  as.data.frame() %>% 
+  filter(!is.na(box))
+
+nboxes = sayft@polygons %>% length()
+
+missing = sayft@data$box%in%unique(yft_tracks$box)
+
+par2 = daply(as.data.frame(yft_tracks), c('box', 'TagPTTID', 'Month'), function(x) get.uv(x[,c('Day','Month','Year','Longitude','Latitude')]))
+pnames = dimnames(par2)
+pnames$box = as.character(1:nboxes)
+par_test = array(NA, dim = c(nboxes, dim(par2)[2:4]), dimnames = pnames)
+par_test[missing,,,] = par2
+par2 = par_test
+rm(par_test)
+
+tagwts = daply(as.data.frame(yft_tracks), c('box', 'Month'), function(x) nrow(x))
+pnames = dimnames(tagwts)
+pnames$box = as.character(1:nboxes)
+tw2 = array(NA, dim = c(nboxes, dim(tagwts)[2]), dimnames = pnames)
+tw2[missing,] = tagwts
+tagwts = tw2
+rm(tw2)
+
+
+# advection
+ubox = apply(par2[,,,1], 3, rowMeans, na.rm=T)*-1
+vbox = apply(par2[,,,2], 3, rowMeans, na.rm=T)
+
+### for missing months, use the most recent months value.. not using weighted values here...here
+
+fill.month.par = function(x){
+  require(magic)
+
+  if(length(which(!is.na(x))) == 0){
+    y=x
+  } else{
+    sn = min(which(!is.na(x)))
+    sn = -sn+1
+    y = magic::shift(x, sn)
+
+    for(i in which(is.na(y))) y[i] = y[which(!is.na(y))[max(which(which(!is.na(y)) < i))]]
+
+    if(sn != -1) y = magic::shift(y, -sn)
+  }
+  y
+}
+
+u2 = t(apply(ubox, 1, function(x) fill.month.par(x)))
+v2 = t(apply(vbox, 1, function(x) fill.month.par(x)))
+
+```
+
+
+```{r combine e-tag and cvtag u and v parameters}
+
+#----------------------------------------------------------------------------------#
+# combine e-tag and cv tag u and v
+# if there is e-tag data for a month/box, use it
+# default all missing months where there is box data in any month to the box data 
+# cvtag parameter data is summarized by month and box separetly. 
+# use cvtag box data if missing
+# use cvtag month data if missing
+# use global mean for any remaning missing box/month combinations
+
+etag_u_par = plyr::adply(ubox, 1:2) %>% 
+  dplyr::rename(u = V1) %>% 
+  dplyr::mutate(box = as.numeric(box)
+                , Month = as.numeric(Month)) %>% 
+  left_join(yftcv_pars_box %>% 
+              dplyr::select(box, mu)
+            , by = 'box') %>% 
+  mutate(u1 = coalesce(u, mu)) %>% 
+  dplyr::select(-mu) %>% 
+  left_join(yftcv_pars_month %>% 
+              dplyr::select(Month, mu) %>% 
+              mutate(Month = as.numeric(match(yftcv_pars_month$Month, month.abb)))
+            , by = 'Month') %>% 
+  mutate(u2 = coalesce(u1, mu)) %>% 
+  dplyr::select(Month, box, u2) %>% 
+  tidyr::pivot_wider(names_from = Month, values_from = u2) %>% 
+  dplyr::select(-box)
+  
+etag_v_par = plyr::adply(vbox, 1:2) %>% 
+  dplyr::rename(v = V1) %>% 
+  dplyr::mutate(box = as.numeric(box)
+                , Month = as.numeric(Month)) %>% 
+  left_join(yftcv_pars_box %>% dplyr::select(box, mv), by = 'box') %>% 
+  mutate(v1 = coalesce(v, mv)) %>% 
+  dplyr::select(-mv) %>% 
+  left_join(yftcv_pars_month %>% 
+              dplyr::select(Month, mv) %>% 
+              mutate(Month = as.numeric(match(yftcv_pars_month$Month, month.abb)))
+            , by = 'Month') %>% 
+  mutate(v2 = coalesce(v1, mv)) %>% 
+  dplyr::select(Month, box, v2) %>% 
+  tidyr::pivot_wider(names_from = Month, values_from = v2) %>% 
+  dplyr::select(-box)
+
+
+u2 = etag_u_par
+v2 = etag_v_par
+
+
+rm(etag_u_par, etag_v_par)
+
+
+# substitute latitudinally or globally... 
+
+# u2[2,] = u2[8,] # Caribbean equals Brazil.. 
+# u2[7,] = u2[5,] # W. Africa = Gulf of Guinea
+# u2[13,] = u2[10,] = u2[9,] = mean(u2[1:nboxes,], na.rm = T) # all points south are set equal to the mean of all values for all areas
+# # u2[4,] = u2[12, ] # nothign here, we now have data!
+# # u2[6,] = 
+# u2[3, ] = mean(u2[1:13,], na.rm = T) # same as above; mean value  u2[11,]
+# 
+# # v2[2,] = v2[8,] # Caribbean equals Brazil.. 
+# v2[7,] = v2[5,] # W. Africa = Gulf of Guinea
+# v2[13,] = v2[10,] = v2[9,] = mean(v2[1:nboxes,], na.rm = T) # all points south are set equal to the mean of all values for all areas
+# # v2[4,] = v2[12, ] # nothign here, we now have data!
+# # v2[6,] = 
+# v2[3, ] = mean(v2[1:nboxes,], na.rm = T) # same as above; mean value  v2[11,]
+
+```
+
+```{r u and v variance}
+# advection variance
+ubox_sd = apply(par2[,,,1], c(1,3), sd, na.rm=T)
+vbox_sd = apply(par2[,,,2], c(1,3), sd, na.rm=T)
+
+# global sd, not monthly
+u_g = sd(par2[,,,1], na.rm = T)
+v_g = sd(par2[,,,2], na.rm = T)
+
+# build/fill matrix for u
+u2_sd = t(apply(ubox_sd, 1, function(x) fill.month.par(x)))
+
+# month-wise mean sd in u
+for(i in 1:ncol(u2_sd)) u2_sd[is.na(u2_sd[,i]), i] =  mean(u2_sd[,i], na.rm=T)
+
+# month-wise mean sd in v
+v2_sd = t(apply(vbox_sd, 1, function(x) fill.month.par(x)))
+
+for(i in 1:ncol(v2_sd)) v2_sd[is.na(v2_sd[,i]), i] =  mean(v2_sd[,i], na.rm=T)
+```
+
+```{r Diffudion for 3D parameter matrix}
+# Diffusion
+# d_month_box = ddply(as.data.frame(yft_tracks), 'box', get.kfD)
+
+d_month_box = yft_tracks %>%
+  as.data.frame() %>%
+  mutate(TagID = TagPTTID) %>%
+  plyr::ddply(., 'box', get.kfD)
+
+
+dbox = daply(d_month_box, c('box', 'Month'), function(x) mean(x$D))
+dbox_sd = daply(d_month_box, c('box', 'Month'), function(x) mean(x$Dsd))
+pnames = dimnames(dbox)
+pnames$box = as.character(1:nboxes)
+par_test = array(NA, dim = c(nboxes, dim(dbox)[2]), dimnames = pnames)
+par_test[missing,] = dbox
+dbox = par_test
+
+etag_D_par = plyr::adply(dbox, 1:2) %>% 
+  dplyr::rename(D = V1) %>% 
+  dplyr::mutate(box = as.numeric(box)
+                , Month = as.numeric(Month)) %>% 
+  left_join(yftcv_pars_box %>% dplyr::select(box, mD), by = 'box') %>% 
+  mutate(D1 = coalesce(D, mD)) %>% 
+  dplyr::select(-mD) %>% 
+  left_join(yftcv_pars_month %>% 
+              dplyr::select(Month, mD) %>% 
+              mutate(Month = as.numeric(match(yftcv_pars_month$Month, month.abb)))
+            , by = 'Month') %>% 
+  mutate(D2 = coalesce(D1, mD)) %>% 
+  dplyr::select(Month, box, D2) %>% 
+  tidyr::pivot_wider(names_from = Month, values_from = D2) %>% 
+  dplyr::select(-box)
+
+dbox = etag_D_par
+rm(etag_D_par)
+
+dbox[dbox <= 100]= 100
+
+par_test = array(NA, dim = c(nboxes, dim(dbox)[2]), dimnames = pnames)
+par_test[missing,] = dbox_sd
+dbox_sd = par_test
+rm(par_test)
+
+# fill in box/months with no observations
+dbox = t(apply(dbox, 1, function(x) fill.month.par(x)))
+
+# monthly mean
+for(i in 1:ncol(dbox)) dbox[is.na(dbox[,i]), i] =  mean(dbox[,i], na.rm=T)
+
+
+# etag_D_par = plyr::adply(dbox, 1:2) %>% 
+#   dplyr::rename(D = V1) %>% 
+#   dplyr::mutate(box = as.numeric(box)
+#                 , Month = as.numeric(Month)) %>% 
+#   left_join(yftcv_pars_box %>% dplyr::select(box, mD), by = 'box') %>% 
+#   mutate(D1 = coalesce(D, mD)) %>% 
+#   dplyr::select(-mD) %>% 
+#   left_join(yftcv_pars_month %>% 
+#               dplyr::select(Month, mD) %>% 
+#               mutate(Month = as.numeric(match(yftcv_pars_month$Month, month.abb)))
+#             , by = 'Month') %>% 
+#   mutate(D2 = coalesce(D1, mD)) %>% 
+#   dplyr::select(Month, box, D2) %>% 
+#   tidyr::pivot_wider(names_from = Month, values_from = D2) %>% 
+#   dplyr::select(-box)
+
+
+dbox_sd = t(apply(dbox_sd, 1, function(x) fill.month.par(x)))
+for(i in 1:ncol(dbox_sd)) dbox_sd[is.na(dbox_sd[,i]), i] =  mean(dbox_sd[,i], na.rm=T)
+# dbox_sd[is.na(dbox_sd)] = 0 # if there are not enough obs for an sd, fill in a global sd for that month
+
+dbox_sd[is.na(dbox_sd)] = 0
+
+# Build the array: Box x Month x c(u, v, D, sd.u, sd.v, sd.D)
+par_array = abind::abind(u2, v2, dbox, u2_sd, v2_sd, dbox_sd, along = 3, new.names = c('u','v','D','u.sd','v.sd','D.sd'))
+
+```
+
+```{r starting points}
+# Starting points
+ns = as.data.frame(yft_tracks)
+ns = ns[,c('TagPTTID','Day','Month','Year','Longitude','Latitude')]
+
+#make sure thr rmask code has been run..
+spts = get.start.pts(ns, mask = rmask, n = 100, months = 1:12, posnames = c('Longitude','Latitude'), xmn = -100, xmx = 40, ymn = -60, ymx = 60)
+str(spts)
+
+```
+
+```{r get mask info from other script, eval = F}
+# ---------------------------------------------# 
+# get rmask and bath from other script: get_bath_sst_constratn_BET.R
+# ---------------------------------------------# 
+# data(rmask)
+# data(woasst)
+
+# par(mfrow=c(1,2))
+# par(mar = c(2,2,2,4))
+# image.plot(woasst$lon, woasst$lat, apply(woasst$sst, 1:2, mean, na.rm = T), axes = F)
+# map(add = T, col = 'white', fill = T)
+# # world(add=T)
+# degAxis(1)
+# degAxis(2)
+# box()
+# title('World Ocean Atlas mean temperature')
+
+# image.plot(sstmat$lon, sstmat$lat, apply(sstmat$data, 1:2, sum, na.rm=T), xlim = c(-100, 40), ylim = c(0,65))
+# world(add=T, col = 'white')
+# title('Number of months with suitable surface temperature')
+
+
+# Do it as a raster!!
+# sstr = flip(raster(xmn = min(sst$lon), xmx = max(sst$lon), ymn = min(sst$lat), ymx = max(sst$lat), resolution = c(diff(sst$lon)[1], diff(sst$lat)[1]), vals = t(apply(sst$sst, 1:2, mean, na.rm = T))), 'y')
+# 
+# plot(sstr, col = tim.colors(256), axes = F)
+# # map(add = T, col = 'white', fill = T)
+# lines(coastlineWorld[["longitude"]], coastlineWorld[["latitude"]])
+# # world(add=T)
+# degAxis(1)
+# degAxis(2)
+# box()
+# title('World Ocean Atlas mean temperature')
+```
+
+
+```{r sim setup}
+#------------------------------------------------------------------------#
+# Set number of sims, simulation steps per month and number of years
+
+msims = 500 # simulations to be started in each month
+npmon = 4 # number of simulation steps per month.
+nyears = 4 # number of years to simulate for each track
+nreps = 100 # number of replicates for variance calculation
+sstol = 1   # number of suitable months for each daily simulation step
+#------------------------------------------------------------------------#
+
+simvals = data.frame(sim_param = c('msims','npmon','nyears','sstol'), value = c(msims, npmon, nyears, sstol), description = c('simulations to be started in each month','number of simulation steps per month','number of years to simulate for each track','number of suitable months for each daily simulation step'))
+
+knitr::kable(simvals, caption = "Control parameters for simulation")
+
+#------------------------------------------------------------------------#
+# Set month order of simulaitons to correspond to release month
+morder = array(rep(1:12, 12), dim=c(12, 12))
+
+for(i in 1:12){
+  if(i==1) morder[i,] = 1:12
+  else morder[i,] = c(i:12,1:((1:12)[i]-1))
+}
+#------------------------------------------------------------------------#
+
+morder = data.frame(morder, row.names = month.abb)
+names(morder) = paste0('m',1:12)
+knitr::kable(morder, caption = 'Month order for multi-month start simulation', row.names = T)
+
+```
+
+
+```{r simulation step}
+#------------------------------------------------------------------------#
+# SIMULATIONS
+#------------------------------------------------------------------------#
+mcoptions = setup.parallel()
+
+print(paste0('simulating ', length(spts)*msims, ' tracks for ', nyears, ' years'))
+stime = Sys.time()
+simdat = list()
+
+
+ncores = detectCores()
+cl = makeCluster(ncores, outfile = 'simpar_outfile.txt')
+registerDoParallel(cl, cores = ncores-1)
+
+for(ii in 1:12){
+  subsp = spts[[ii]][sample(1:nrow(spts[[ii]]), msims, replace = T),]
+  # subsp$x = -45; subsp$y = 40
+  subsp$row = 1:nrow(subsp)
+  sp = dlply(subsp, 'row', function(x) x[,1:2])
+  simorder = as.numeric(morder[ii,])
+
+  print(paste0('simulating ', length(sp), ' tracks starting in ', month.name[ii]))
+
+  # test = make.sim.track.par(tpar = simpar, morder = rep(simorder, nyears), sp = sp, bath = bath, sstmat = sstmat, seaslen = npmon, sstol = sstol, mcoptions = mcoptions)
+  test = make.sim.track.par2(par_array = par_array, boxmat = boxmat, simorder = rep(simorder, nyears), sp = sp, bath = NULL, sstmat = sstmat, seaslen = npmon, sstol = sstol, mcoptions = mcoptions)
+  simdat[[ii]] = test
+  runtime = Sys.time()-stime
+  print(paste0('elapsed time: ', runtime))
+}
+
+stopCluster(cl)
+rm(test, sp, subsp)
+
+simdat = unlist(simdat, recursive = F)
+```
+
+```{r dataframe of results}
+#---------------------------------------------------------------#
+# MAKE A DATA FRAME OF THE RESULTS
+simdatdf = ldply(simdat)
+# seasidx = make.seas.idx(simdatdf)
+simdatdf$seas[simdatdf$Month%in%c(1,2,3)] = 1
+simdatdf$seas[simdatdf$Month%in%c(4,5,6)] = 2
+simdatdf$seas[simdatdf$Month%in%c(7,8,9)] = 3
+simdatdf$seas[simdatdf$Month%in%c(10,11,12)] = 4
+
+names(simdatdf)[which(names(simdatdf)%in%c('lon,','lat'))] = c('lon','lat')
+
+# Make Rasters of Results
+sr = dlply(simdatdf, 'seas', function(x) make.sim.raster(x, boxsize=60, xmn = -100, xmx = 42, ymn = -60, ymx = 70))
+
+```
+
+
+```{r plot rasters of results}
+#---------------------------------------------------------------#
+
+# jpeg(8,8,units = 'in', res = 300, file = 'abft_SIMS_GBYP_ALL_100.jpg')
+jpeg(10, 10, units = 'in', res = 300, file = 'yft_aottp_sims_100_month.jpg')
+par(mfrow=c(2,2))
+par(mar=c(2,2,2,2))
+for(i in 1:4){
+  plot(sr[[i]]/max(values(sr[[i]]), na.rm=T), zlim = c(0.05,1), interp=T, col = viridis::viridis(256), axes=F)
+  rpts = xyFromCell(sr[[i]], which(!is.na(values(sr[[i]]))))
+  # world(add=T, col='grey80', fill=F)
+  map('worldHires', col = 'grey70', fill = T,  add=T, border = 'white', lwd = .1)  #xlim=c(-100,45), ylim=c(-50,80),
+  #   plot(box7, add=T, border='salmon', lwd=2)
+  #   text(coordinates(box7)[,1], coordinates(box7)[,2], box7@data$ID, font=2, cex=1.2)
+  plot(sayft, add=T, border = 'red', lwd = 1)
+  text(coordinates(sayft)[,1], coordinates(sayft)[,2], sayft@data$box, font = 2, col = 'red', cex=1.2)
+  degAxis(1)
+  degAxis(2)
+  title(seasons[i])
+  box()
+}
+dev.off()
+
+```
+
+
+```{r save your work!}
+
+# this is the AOTTP WC and MTI tags
+# save.image('YFT_sim1_022421.RDATA')
+save.image('YFT_sim2_500month_030521.RDATA')
+
+```
+
+
+```{r make starting points using stratified random sample}
+#-----------------------------------------------------#
+#  stratified starting points across all areas
+
+#-----------------------------------------------#
+# it seems like this must be done immediately prior to the simulation. Using the same set twice seems to cause a crash.. not sure what's up with that
+#-----------------------------------------------#
+
+
+# 
+# par(mfrow = c(2,2))
+# par(mar = c(1,1,1,1))
+# 
+# for(i in c('regular','random','stratified','nonaligned')){
+# 
+# ssp = spsample(sayft, n =  1000, type = i)
+# 
+# sspidx = !is.na(extract(masksum, ssp))
+# 
+# plot(sayft)
+# 
+# plot(ssp, add = T, col = 3, pch = 19, cex = .5)
+# plot(ssp[sspidx], add = T, col = 2, pch = 19, cex = .5)
+# title(i)
+# 
+# }
+
+
+ssp = spsample(sayft, n =  1000, type = 'stratified') %>% 
+  as.data.frame() %>% 
+  dplyr::rename(lon = x1, lat = x2)
+
+sspidx = !is.na(raster::extract(masksum, ssp))
+ssp = ssp[sspidx,]
+
+sspidx = ssp$lon > -6 & ssp$lat >= 30 # takes out starting points in the Med
+ssp = ssp[sspidx == F,]
+
+get.start.pts.strat <- function (dat, n = 100, mask = masksum, posnames = c("x", "y")) 
+{
+    tmp = as.data.frame(dat)
+    nidx = which(names(tmp) %in% posnames)
+    names(tmp)[nidx] = c("lon", "lat")
+    tmpr = make.sim.raster(tmp , xmn = min(dat[,1]), xmx = max(dat[,1]), ymn = min(dat[,2]), ymx = max(dat[,2]))
+    tmpr[tmpr < 0] = 0
+    tmpr = raster::resample(tmpr, mask) * mask
+    tmpr[tmpr < 0] = 0
+    tmpdf = as.data.frame(as(tmpr, "SpatialPointsDataFrame"))
+    tmpdf[, 1] = tmpdf[, 1]/max(tmpdf[, 1])
+    pts = tmpdf[sample(1:nrow(tmpdf), n, replace = T), 2:3]
+  list(pts)
+}
+
+# this was causing issues for siome reason..
+ssp_strat = get.start.pts.strat(ssp, n = 500, mask = rmask[[1]])
+
+# this seemed to work 
+ssp_strat = get.start.pts.strat(ssp, n = 500, mask = masksum)
+```
+
+```{r simulate using stratified starting points}
+
+#-------------------------------------------------------------#
+# now run the sim using these points
+
+stime = Sys.time()
+simdat_strat = list()
+mcoptions = setup.parallel()
+
+
+ncores = detectCores()
+cl = makeCluster(ncores, outfile = 'simpar_outfile.txt')
+registerDoParallel(cl, cores = ncores-1)
+
+for(ii in 1:12){
+  subsp = ssp_strat[[1]][sample(1:nrow(ssp_strat[[1]]), msims, replace = T),]
+  # subsp$x = -45; subsp$y = 40
+  subsp$row = 1:nrow(subsp)
+  sp = dlply(subsp, 'row', function(x) x[,1:2])
+  simorder = as.numeric(morder[ii,])
+  
+  print(paste0('simulating ', length(sp), ' tracks starting in ', month.name[ii]))
+    
+  # test = make.sim.track.par(tpar = simpar, morder = rep(simorder, nyears), sp = sp, bath = bath, sstmat = sstmat, seaslen = npmon, sstol = sstol, mcoptions = mcoptions)
+  test = make.sim.track.par2(par_array = par_array, boxmat = boxmat, simorder = rep(simorder, nyears), sp = sp, bath = NULL, sstmat = sstmat, seaslen = npmon, sstol = sstol, mcoptions = mcoptions)
+  simdat_strat[[ii]] = test
+  runtime = Sys.time()-stime
+  print(paste0('elapsed time: ', runtime))
+}
+
+stopCluster(cl)
+# rm(test, sp, subsp)
+
+simdat_strat = unlist(simdat_strat, recursive = F)
+
+```
+
+```{r plot sim results}
+simdatdf = ldply(simdat_strat)
+# seasidx = make.seas.idx(simdatdf)
+simdatdf$seas[simdatdf$Month%in%c(1,2,3)] = 1
+simdatdf$seas[simdatdf$Month%in%c(4,5,6)] = 2
+simdatdf$seas[simdatdf$Month%in%c(7,8,9)] = 3
+simdatdf$seas[simdatdf$Month%in%c(10,11,12)] = 4
+
+names(simdatdf)[which(names(simdatdf)%in%c('lon,','lat'))] = c('lon','lat')
+
+# Make Rasters of Results
+sr = dlply(simdatdf, 'seas', function(x) make.sim.raster(x, boxsize=60, xmn = -100, xmx = 42, ymn = -60, ymx = 70))
+
+par(mfrow=c(2,2))
+par(mar=c(2,2,2,2))
+for(i in 1:4){
+  plot(sr[[i]]/max(values(sr[[i]]), na.rm=T), zlim = c(0.05,1), interp=T, col = viridis::viridis(256), axes=F)
+  rpts = xyFromCell(sr[[i]], which(!is.na(values(sr[[i]]))))
+  world(add=T, col='grey80', fill=F)
+  #   plot(box7, add=T, border='salmon', lwd=2)
+  #   text(coordinates(box7)[,1], coordinates(box7)[,2], box7@data$ID, font=2, cex=1.2)
+  plot(sayft, add=T, border='salmon', lwd=2)
+  text(coordinates(sayft)[,1], coordinates(sayft)[,2], sayft@data$box, font=2, cex=1.2, col = 'orangered')
+  degAxis(1)
+  degAxis(2)
+  title(seasons[i])
+  box()
+}  
+
+# plot(sayft)
+#   lapply(simdat_strat, points, pch = 19, cex = .3, col = hsv(.35, 1, 1, alpha = .05))
+#   lapply(ssp_strat, points, pch = 19, col = 2, cex = 1.2)
+
+```
+
+```{r save it again!}
+
+# save.image('BET_sim_random_strat_022421.RDATA')
+save.image('BET_sim_random_strat_500month_022421.RDATA')
+
+```
+
+```{r GET SEASONAL MARKOV TRANSITIONS}
+#====================================================================================================#
+# GET SEASONAL MARKOV TRANSITIONS
+#====================================================================================================#
+
+mycol = colorRampPalette(c("lightcyan", "royalblue", "blue", 
+        "lemonchiffon", "orange", "red"), space = "Lab")
+
+# print('generating transition matrices')
+
+# try new version of function... it works!!
+datbox = get.first.box(simdat = simdat, syear = 2000, boxes = sayft, seas.len = 12)
+boxtrans = get.trans.prob(datbox, nyears = 100, adims = c(nboxes, nboxes, 4))
+
+# plot it
+library(ggplot2)
+library(reshape2)
+
+names(boxtrans) = seasons
+
+# plot.boxtrans(boxtrans)
+
+ex10 = expand.grid(1:nboxes, 1:nboxes)
+
+par(mar=c(2,2,2,2))
+par(mfrow=c(2,2))
+
+for(x in 1:4){  
+    image.plot(1:nboxes, 1:nboxes, t(boxtrans[[x]]), col = mycol(100), xlab = '', ylab = '', zlim = c(0, 1), axes = F) # highlights the mean value
+  axis(side = 1, at = 1:nboxes, labels = 1:nboxes, cex = .5, font = 2)
+  axis(side = 2, at = 1:nboxes, labels = 1:nboxes, cex = .5, font = 2)
+    text(ex10[,1], ex10[,2], round(as.vector(t(boxtrans[[x]]/rowSums(boxtrans[[x]]))), 2), font = 2)
+    # text(ex4[,1], ex4[,2], paste0(round(t(boxtrans[[x]]),2),"\n" ,"(",round(t(boxtrans[[x]]), 2), " - ", round(t(boxtrans[[x]]), 2), ")"), font = 2)
+    grid(nboxes, nboxes, col = 'grey50')
+    box()
+    title(seasons[x])
+  }
+
+
+# GGPLOT version... 
+bb = melt(boxtrans)
+bb$seasons = c(sapply(1:4, function(x) rep(x, nrow(bb)/4)))
+bb$seasons = reorder(bb$L1, bb$seasons)
+bb$season_name = factor(seasons[as.numeric(bb$seasons)], levels = seasons)
+bb = bb %>% 
+  mutate(trans_rate = value)
+
+ggplot(bb, aes(x = factor(Var2), y = factor(Var1), fill = trans_rate))+
+  geom_tile()+
+  # geom_label(label = round(bb$value,2), colour = 'white', fontface = 'bold')+
+  geom_text(label = round(bb$trans_rate,2), col = 'black', fontface = 'bold', size = 4)+
+  scale_fill_distiller(palette = "BrBG", direction = 1)+
+  # scale_color_manual(palette = mycol)+
+  facet_wrap(~season_name)+
+  xlab('End (Current)Area')+
+  ylab('Start (Previous) Area')+
+  theme(strip.text = element_text(size=15)
+        ,  axis.title.x = element_text(size = 20)
+        ,  axis.title.y = element_text(size = 20))
+
+
+
+# Base R
+par(mfrow=c(2,2))
+par(mar=c(4,4,5,3))
+for(i in 1:4){
+  image(1:nboxes, 1:nboxes, matlab::fliplr(t(boxtrans[[i]])), axes = F, col = rev(terrain.colors(100)), ylab='', xlab='')
+  axis(2, labels = paste0('s',rev(1:nboxes)), at = 1:nboxes)
+  axis(3, labels = paste0('e',(1:nboxes)), at = 1:nboxes)
+  title(seasons[i], font = 2)
+  abline(a = 14, b=-1, col='grey50', lty=2)
+  for(j in 1:nboxes) text(1:nboxes, rep(j, nboxes),  round(fliplr(t(boxtrans[[i]]))[,j],3), font = 2, cex = .7)
+  box()
+}
+
+```
+
+```{r get overall transition rate}
+par(mfrow= c(1,1))
+
+o_rate = boxtrans[[1]]%*%boxtrans[[2]]%*%boxtrans[[3]]%*%boxtrans[[4]]
+
+    image.plot(1:nboxes, 1:nboxes, t(o_rate), col = mycol(100), xlab = '', ylab = '', zlim = c(0, 1), axes = F) # highlights the mean value
+  axis(side = 1, at = 1:nboxes, labels = 1:nboxes, cex = .5, font = 2)
+  axis(side = 2, at = 1:nboxes, labels = 1:nboxes, cex = .5, font = 2)
+    text(ex10[,1], ex10[,2], round(as.vector(t(o_rate/rowSums(o_rate))), 2), font = 2)
+    # text(ex4[,1], ex4[,2], paste0(round(t(o_rate),2),"\n" ,"(",round(t(o_rate), 2), " - ", round(t(o_rate), 2), ")"), font = 2)
+    grid(nboxes, nboxes, col = 'grey50')
+    box()
+    title('Annual transition rate matrix')
+
+    
+bo = melt(o_rate)
+bo= bo %>% 
+  mutate(trans_rate = value)
+# bb$seasons = c(sapply(1:4, function(x) rep(x, nrow(bb)/4)))
+# bb$seasons = reorder(bb$L1, bb$seasons)
+# bb$season_name = factor(seasons[as.numeric(bb$seasons)], levels = seasons)
+
+ggplot(bo, aes(x = factor(Var2), y = factor(Var1), fill = trans_rate))+
+  geom_tile()+
+  # geom_label(label = round(bb$value,2), colour = 'white', fontface = 'bold')+
+  geom_text(label = round(bo$trans_rate, 2), col = 'black', fontface = 'bold', size = 4)+
+  scale_fill_distiller(palette = "BrBG", direction = 1)+
+  # scale_color_manual(palette = mycol)+
+  # facet_wrap(~season_name)+
+  xlab('End (Current)Area')+
+  ylab('Start (Previous) Area')+
+  theme(strip.text = element_text(size=15)
+        ,  axis.title.x = element_text(size = 20)
+        ,  axis.title.y = element_text(size = 20))
+    
+
+```
+
+
+
+
+
